@@ -35,7 +35,8 @@ uniform mat3 u_roll;         // rotation de l'argile quand elle roule
 uniform mat3 u_face;         // direction du regard
 uniform float u_tilt;        // elle se penche
 uniform float u_squash;      // > 0 étirée, < 0 écrasée
-uniform float u_open;        // yeux : 1 ouverts, 0 fermés
+uniform vec2 u_open;         // œil gauche, œil droit : 1 ouvert, 0 fermé
+uniform float u_smile;       // 1 = yeux rieurs, en petits arcs
 uniform float u_eyeSize;
 uniform float u_eyes;        // 1 avec les yeux, 0 sans
 uniform float u_slump;       // 0 = ronde (elle roule), 1 = affaissée (elle est posée)
@@ -66,10 +67,12 @@ vec3 pose(vec3 p) {
 }
 float eyeDistance(vec3 q) {
   vec3 f = normalize(u_face * q);
+  float open = f.x < 0.0 ? u_open.x : u_open.y;
   f.x = abs(f.x);                            // deux yeux d'un coup, par symétrie
   vec3 e = f - vec3(0.215, 0.20, 0.956);
-  e.y /= 0.18 + 1.12 * u_open;
-  return length(e) / u_eyeSize;
+  vec3 arc = vec3(e.x, (e.y + 7.0 * e.x * e.x - 0.03) * 2.6, e.z);
+  e.y /= 0.18 + 1.12 * open;
+  return mix(length(e), length(arc) * 0.85, u_smile) / u_eyeSize;
 }
 float map(vec3 p) {
   vec3 q = pose(p);
@@ -189,6 +192,15 @@ function createRenderer(canvas: HTMLCanvasElement) {
   return { gl, u: (name: string) => gl.getUniformLocation(program, name) };
 }
 
+// ---------- Ses expressions, et leur durée en secondes
+const MOODS = {
+  ask: 2.8,     // regarde la carte, puis te regarde, tête penchée : « qu'est-ce que tu vas faire ? »
+  hello: 2.2,   // te regarde droit dans les yeux et cligne deux fois
+  doubt: 2.0,   // plisse un œil, intriguée
+  happy: 1.5,   // yeux rieurs
+};
+type Mood = keyof typeof MOODS;
+
 export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
   const renderer = createRenderer(canvas);
   if (!renderer) return;
@@ -204,7 +216,11 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
   let yaw = 0, pitch = 0, tilt = 0;      // regard et inclinaison
   let squash = 0, squashV = 0, lift = 0, liftV = 0;
   let slump = 1, dragX = 0, dragZ = 0;   // déformation de la pâte
-  let eyeSize = 1, open = 1, nextBlink = 2, blink = 0;
+  let eyeSize = 1, nextBlink = 2, blink = 0;
+  let openL = 1, openR = 1, smile = 0;   // ouverture de chaque œil, sourire
+  // Expressions : une seule à la fois, uniquement quand elle est posée
+  let mood: Mood | null = null, moodAt = 0, nextMood = 2.5, lastMood: Mood | null = null;
+  let activeAt = 0, metCard: HTMLElement | null = null; // dernière activité, dernière carte saluée
   let glanceX = 0, glanceY = 0, nextGlance = 1;
   let mouseX = 0, mouseY = 0, mouseAt = -1e9, mouseSeen = false; // souris (dans la fenêtre)
   let hovered: HTMLElement | null = null;
@@ -233,15 +249,18 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     if (!canHover) {
       card = cards.find((c) => {
         const r = c.getBoundingClientRect();
-        return r.top < vh * 0.5 && r.bottom > vh * 0.5;
+        // un peu de marge, pour qu'elle ne reparte pas dans l'espace entre deux cartes
+        return r.top < vh * 0.62 && r.bottom > vh * 0.5;
       }) ?? null;
     }
     if (card) {
       const r = card.getBoundingClientRect();
-      // carte large : elle se glisse à moitié derrière le bord droit ;
-      // carte verticale : elle dépasse au-dessus du coin
-      const side = card.classList.contains("horizontal") && innerWidth > 900;
-      const px = side ? r.right - radius * 0.15 : r.right - radius * 1.7;
+      // Elle change de place à chaque carte : à droite, à gauche, au milieu…
+      const n = cards.indexOf(card);
+      // sur ordinateur, une carte large sur deux : à moitié cachée derrière le bord droit
+      const side = card.classList.contains("horizontal") && innerWidth > 900 && n % 2 === 0;
+      const spot = [r.right - radius * 1.7, r.left + radius * 1.7, r.left + r.width / 2][n % 3];
+      const px = side ? r.right - radius * 0.15 : spot;
       const py = side ? r.top + r.height * 0.45 : r.top - radius * 0.62;
       return { x: keepInside(px), y: clamp(py, 70 + radius, vh - radius) + top, card };
     }
@@ -267,6 +286,11 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
       px = index % 2 ? box.left - margin : box.right + margin;
       py = vh * 0.6;
     }
+    // Fin de page sur téléphone : elle t'attend au milieu, sous les liens de contact
+    if (innerWidth < 769 && title.closest("footer")) {
+      const end = title.closest("footer")!.getBoundingClientRect().bottom - radius * 1.5;
+      if (end < vh) { px = innerWidth / 2; py = end; }
+    }
     // 4. La souris vient de s'arrêter : elle s'approche un moment, sans la coller
     const still = now - mouseAt;
     if (canHover && mouseSeen && still > 0.7 && still < 4) {
@@ -278,6 +302,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     return { x: keepInside(px), y: py + top, card: null };
   }
 
+  let lid = 1; // clignement
   function draw() {
     gl.uniform1f(u("u_size"), canvas.width);
     // WebGL lit les matrices par colonnes : envoyer nos lignes telles quelles donne
@@ -288,7 +313,8 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     gl.uniform1f(u("u_squash"), squash);
     gl.uniform1f(u("u_slump"), slump * s.softness);
     gl.uniform2f(u("u_drag"), dragX * s.softness, dragZ * s.softness);
-    gl.uniform1f(u("u_open"), open);
+    gl.uniform2f(u("u_open"), openL * lid, openR * lid);
+    gl.uniform1f(u("u_smile"), smile);
     gl.uniform1f(u("u_eyeSize"), 0.088 * eyeSize);
     gl.uniform1f(u("u_eyes"), eyes ? 1 : 0);
     gl.uniform1f(u("u_lift"), Math.max(lift, 0));
@@ -300,6 +326,8 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
   }
 
   function surprise(force = 1) {
+    mood = "happy";                    // surprise… puis contente
+    moodAt = performance.now() / 1000 + 0.6;
     squashV -= 5 * force;
     liftV = 2.6 * force;
     eyeSize = 1 + 0.45 * force;
@@ -347,11 +375,57 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     }
     // au-dessus d'une carte, le regard reste assez haut pour que les yeux dépassent du bord
     if (goal.card) lookY = Math.max(lookY, -0.22);
+    // Son humeur
+    const calm = Math.hypot(vx, vy) < 25;
+    if (!calm) { mood = null; nextMood = Math.max(nextMood, now + 0.9); }
+    if (goal.card !== metCard && calm) {         // nouvelle carte : elle se demande ce que tu vas faire
+      metCard = goal.card;
+      if (metCard) { mood = "ask"; moodAt = now + 0.35; }
+    }
+    if (mood && now > moodAt + MOODS[mood]) {
+      lastMood = mood;
+      mood = null;
+      nextMood = now + 3 + Math.random() * 3;    // une pause entre deux expressions
+    }
+    const asleep = calm && !mood && now - activeAt > 14; // plus rien ne bouge : elle somnole
+    if (!mood && calm && !asleep && now > nextMood) {
+      const choices = (["ask", "hello", "doubt", "happy"] as Mood[]).filter((m) => m !== lastMood && (m !== "ask" || goal.card));
+      mood = choices[Math.floor(Math.random() * choices.length)];
+      moodAt = now;
+    }
+    const age = mood ? now - moodAt : -1;        // depuis combien de temps dure l'expression
+    let wantL = 1, wantR = 1, wantSmile = 0, head = 0;
+    const inward = x > layer.clientWidth / 2 ? -1 : 1; // penche la tête vers le milieu de la page
+    if (age >= 0) {
+      const toUser = () => { lookX = 0; lookY = 0.2; };
+      if (mood === "ask") {
+        if (age > 0.8) { toUser(); head = 0.2 * inward; eyeSize = Math.max(eyeSize, 1.14); }
+        if (age > 1.7 && age < 1.72) blink = 0.16;
+      } else if (mood === "hello") {
+        toUser();
+        head = 0.08 * inward;
+        if ((age > 0.7 && age < 0.72) || (age > 1.0 && age < 1.02)) blink = 0.16;
+      } else if (mood === "doubt") {
+        toUser();
+        head = -0.16 * inward;
+        if (inward > 0) wantL = 0.3; else wantR = 0.3;
+      } else if (mood === "happy") {
+        toUser();
+        wantSmile = 1;
+        head = Math.sin(age * 7) * 0.07;         // petit dandinement
+      }
+    }
+    if (asleep) { wantL = wantR = 0.06; lookX = 0; lookY = -0.12; }
+    const soft = 1 - Math.exp(-dt * (asleep ? 1.6 : 11));
+    openL += (wantL - openL) * soft;
+    openR += (wantR - openR) * soft;
+    smile += (wantSmile - smile) * (1 - Math.exp(-dt * 14));
+
     const ease = 1 - Math.exp(-dt * 7);
     yaw += (lookX - yaw) * ease;
     pitch += (lookY - pitch) * ease;
     // elle se penche vers ce qu'elle regarde, surtout devant une carte
-    const lean = lookX * (goal.card ? 0.3 : 0.12) + clamp(vx / 4500, -0.1, 0.1);
+    const lean = head + lookX * (goal.card ? 0.3 : 0.12) + clamp(vx / 4500, -0.1, 0.1);
     tilt += (lean - tilt) * (1 - Math.exp(-dt * 5));
 
     // La pâte : elle s'arrondit en roulant, puis se tasse doucement quand elle se pose
@@ -372,9 +446,9 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
 
     // Clignements
     eyeSize += (1 - eyeSize) * (1 - Math.exp(-dt * 2.2));
-    if (now > nextBlink) { blink = 0.16; nextBlink = now + 2 + Math.random() * 3.5; }
+    if (now > nextBlink && !asleep && smile < 0.1) { blink = 0.16; nextBlink = now + 2 + Math.random() * 3.5; }
     blink = Math.max(0, blink - dt);
-    open = blink > 0 ? Math.abs(blink / 0.08 - 1) : 1;
+    lid = blink > 0 ? Math.abs(blink / 0.08 - 1) : 1;
   }
 
   resize();
@@ -415,7 +489,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     addEventListener("pointermove", (e) => {
       mouseX = e.clientX;
       mouseY = e.clientY;
-      mouseAt = performance.now() / 1000;
+      mouseAt = activeAt = performance.now() / 1000;
       mouseSeen = true;
     }, { passive: true });
     document.documentElement.addEventListener("pointerleave", () => { mouseSeen = false; hovered = null; });
@@ -425,9 +499,10 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     });
   }
   // Au scroll, elle oublie la souris et reprend sa route
-  addEventListener("scroll", () => { mouseAt = -1e9; }, { passive: true });
+  addEventListener("scroll", () => { mouseAt = -1e9; activeAt = performance.now() / 1000; }, { passive: true });
   // Surprise ! (« click » et non « pointerdown » : faire défiler avec le doigt ne la fait pas sursauter)
   addEventListener("click", (e) => {
+    activeAt = performance.now() / 1000;
     const near = Math.hypot(e.clientX - x, e.clientY - (y - scrollY)) < radius * 1.25;
     const onCard = (e.target as HTMLElement).closest?.(".card");
     if (near) surprise(1);
