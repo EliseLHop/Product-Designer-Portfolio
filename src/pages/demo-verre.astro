@@ -122,8 +122,8 @@ import ProjectCard from "../components/ProjectCard.astro";
 
 <style>
   .intro { max-width: 1427px; margin: 0 auto; padding: 56px 32px 40px; box-sizing: border-box; }
-  .intro h1 { margin: 0 0 12px; font-family: "Roboto Mono", monospace; font-size: 40px; color: #641822; }
-  .intro p { margin: 0; max-width: 640px; font-size: 17px; line-height: 1.5; color: #3D2F2A; }
+  .intro h1 { margin: 0 0 12px; font-family: "Roboto Mono", monospace; font-size: 40px; color: var(--denim); }
+  .intro p { margin: 0; max-width: 640px; font-size: 17px; line-height: 1.5; color: var(--text); }
 
   /* La scène : le canvas couvre toute la section, les cartes passent par-dessus */
   .glass-stage { position: relative; overflow: hidden; }
@@ -140,20 +140,20 @@ import ProjectCard from "../components/ProjectCard.astro";
   .panel {
     position: fixed; right: 16px; bottom: 16px; z-index: 30;
     width: 250px; padding: 14px 16px; box-sizing: border-box;
-    background: #fff; color: #3D2F2A; border-radius: 12px;
-    box-shadow: 0 8px 28px rgba(61, 47, 42, 0.18);
+    background: #fff; color: var(--text); border-radius: 12px;
+    box-shadow: 0 8px 28px rgba(30, 58, 95, 0.18);
     font-size: 13px; display: flex; flex-direction: column; gap: 8px;
   }
-  .panel-title { font-weight: 700; font-size: 14px; color: #641822; }
+  .panel-title { font-weight: 700; font-size: 14px; color: var(--denim); }
   .panel label { display: grid; grid-template-columns: 74px 1fr 34px; align-items: center; gap: 8px; }
   .panel label.check { display: flex; gap: 8px; }
-  .panel input[type="range"] { width: 100%; accent-color: #641822; }
+  .panel input[type="range"] { width: 100%; accent-color: var(--denim); }
   .panel output { text-align: right; font-variant-numeric: tabular-nums; }
   .panel button {
-    margin-top: 4px; padding: 8px; border: 1.5px solid #641822; border-radius: 999px;
-    background: none; color: #641822; font: inherit; font-weight: 600; cursor: pointer;
+    margin-top: 4px; padding: 8px; border: 1.5px solid var(--accent); border-radius: 999px;
+    background: none; color: var(--denim); font: inherit; font-weight: 600; cursor: pointer;
   }
-  .status { margin: 0; color: #8B5A61; }
+  .status { margin: 0; color: var(--denim-soft); }
   .status:empty { display: none; }
 
   @media (max-width: 768px) {

@@ -48,18 +48,18 @@ vec3 background(vec2 p) {
   vec2 uv = p / u_res;
   float t = u_time * 0.04;
   float s = max(u_res.x, u_res.y);
-  vec3 col = vec3(0.961, 0.953, 0.933);                                // #F5F3EE
-  col = blob(col, uv * u_res, u_res * vec2(0.18 + 0.05 * sin(t * 1.3), 0.78 + 0.04 * cos(t)), s * 0.22, vec3(0.725, 0.522, 0.553), 0.55); // #B9858D
-  col = blob(col, uv * u_res, u_res * vec2(0.82 + 0.04 * cos(t * 0.9), 0.62 + 0.05 * sin(t * 1.1)), s * 0.20, vec3(0.392, 0.094, 0.133), 0.32); // #641822
-  col = blob(col, uv * u_res, u_res * vec2(0.50 + 0.06 * sin(t * 0.7), 0.30 + 0.04 * cos(t * 1.4)), s * 0.26, vec3(0.545, 0.353, 0.380), 0.40); // #8B5A61
-  col = blob(col, uv * u_res, u_res * vec2(0.30 + 0.05 * cos(t * 1.2), 0.12 + 0.03 * sin(t)), s * 0.16, vec3(0.392, 0.094, 0.133), 0.22);
+  vec3 col = vec3(0.898, 0.941, 0.980);                                // #E5F0FA
+  col = blob(col, uv * u_res, u_res * vec2(0.18 + 0.05 * sin(t * 1.3), 0.78 + 0.04 * cos(t)), s * 0.22, vec3(0.635, 0.824, 1.000), 0.80); // #A2D2FF
+  col = blob(col, uv * u_res, u_res * vec2(0.82 + 0.04 * cos(t * 0.9), 0.62 + 0.05 * sin(t * 1.1)), s * 0.20, vec3(0.561, 0.788, 1.000), 0.85); // #8FC9FF
+  col = blob(col, uv * u_res, u_res * vec2(0.50 + 0.06 * sin(t * 0.7), 0.30 + 0.04 * cos(t * 1.4)), s * 0.26, vec3(0.741, 0.878, 0.996), 0.85); // #BDE0FE
+  col = blob(col, uv * u_res, u_res * vec2(0.30 + 0.05 * cos(t * 1.2), 0.12 + 0.03 * sin(t)), s * 0.16, vec3(0.561, 0.788, 1.000), 0.60);
   // fines lignes diagonales très légères, pour qu'on voie la déformation même sur les zones unies
   float lines = smoothstep(0.92, 1.0, sin((p.x + p.y) / (14.0 * u_dpr)) * 0.5 + 0.5);
   col = mix(col, col * 0.86, lines * 0.25);
-  // le fond s'estompe en haut et en bas de la section, pour se fondre dans le beige de la page
+  // le fond s'estompe en haut et en bas de la section, pour se fondre dans le bleu clair de la page
   float fadeSize = 180.0 * u_dpr;
   float fade = smoothstep(0.0, fadeSize, p.y) * smoothstep(0.0, fadeSize, u_res.y - p.y);
-  return mix(vec3(0.961, 0.953, 0.933), col, fade);
+  return mix(vec3(0.898, 0.941, 0.980), col, fade);
 }
 
 // ---------- Forme de la carte : distance signée à un rectangle arrondi
@@ -124,7 +124,7 @@ void main() {
     float facing = dot(n, toLight);
     float rim = pow(1.0 - edge, 4.0);
     glass += vec3(1.0) * rim * max(facing, 0.0) * 0.55;
-    glass -= vec3(0.25, 0.22, 0.22) * rim * max(-facing, 0.0) * 0.35;
+    glass -= vec3(0.25, 0.20, 0.14) * rim * max(-facing, 0.0) * 0.35;
 
     glass = mix(glass, vec3(1.0), 0.07); // voile blanc très léger sur la vitre
     col = glass;
