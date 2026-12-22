@@ -2,7 +2,7 @@
 //
 // 1. Un shader dessine la boule dans un petit <canvas> carré (forme, matière, yeux, ombre).
 // 2. Un « cerveau » choisit où elle va : un titre, une carte survolée, la souris…
-// 3. Un ressort l'y emmène : elle prend de l'élan, dépasse un peu, puis revient.
+// 3. Elle y roule tranquillement : départ progressif, puis elle ralentit et se pose.
 //
 // Le verre (glass.ts) lit `ball` pour la déformer quand elle passe derrière une carte.
 
@@ -10,9 +10,10 @@
 export const BALL_SETTINGS = {
   radius: 56,        // rayon sur ordinateur, en pixels
   radiusMobile: 32,  // rayon sur téléphone
-  stiffness: 24,     // force du ressort : plus haut = plus vive
-  damping: 5,        // frein : plus bas = plus maladroite
-  eyes: true,        // deux petits trous dans l'argile (?yeux=non dans l'adresse pour comparer)
+  speed: 460,        // vitesse maximale, en pixels par seconde
+  acceleration: 800, // plus bas = démarrage plus doux
+  slowdown: 1.6,     // plus bas = ralentit plus tôt avant d'arriver
+  eyes: true,        // deux petits trous dans l'argile 
 };
 
 /** Position de la boule dans la page, partagée avec le verre. */
@@ -181,7 +182,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
   if (!renderer) return;
   const { gl, u } = renderer;
   const s = BALL_SETTINGS;
-  const eyes = s.eyes && new URLSearchParams(location.search).get("yeux") !== "non";
+  const eyes = s.eyes;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const canHover = matchMedia("(hover: hover) and (pointer: fine)").matches;
 
@@ -298,12 +299,17 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     if (y < top - radius * 3) { y = top - radius * 2; }
     if (y > top + vh + radius * 3) { y = top + vh + radius * 2; }
 
-    // Le ressort. La distance est plafonnée pour qu'elle roule au lieu de se téléporter.
-    let dx = goal.x - x, dy = goal.y - y;
-    const d = Math.hypot(dx, dy), cap = 300;
-    if (d > cap) { dx *= cap / d; dy *= cap / d; }
-    vx += (dx * s.stiffness - vx * s.damping) * dt;
-    vy += (dy * s.stiffness - vy * s.damping) * dt;
+    // Vitesse voulue : proportionnelle à la distance qui reste (elle ralentit en arrivant), plafonnée
+    const dx = goal.x - x, dy = goal.y - y;
+    const d = Math.hypot(dx, dy) || 1;
+    const wanted = Math.min(d * s.slowdown, s.speed);
+    // On s'en rapproche peu à peu, sans jamais dépasser l'accélération maximale
+    const follow = 1 - Math.exp(-dt * 7);
+    let ax = ((dx / d) * wanted - vx) * follow, ay = ((dy / d) * wanted - vy) * follow;
+    const a = Math.hypot(ax, ay), most = s.acceleration * dt;
+    if (a > most) { ax *= most / a; ay *= most / a; }
+    vx += ax;
+    vy += ay;
     x += vx * dt;
     y += vy * dt;
     // elle roule de la distance parcourue
@@ -330,7 +336,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     yaw += (lookX - yaw) * ease;
     pitch += (lookY - pitch) * ease;
     // elle se penche vers ce qu'elle regarde, surtout devant une carte
-    const lean = lookX * (goal.card ? 0.3 : 0.12) + clamp(vx / 2600, -0.2, 0.2);
+    const lean = lookX * (goal.card ? 0.3 : 0.12) + clamp(vx / 4500, -0.1, 0.1);
     tilt += (lean - tilt) * (1 - Math.exp(-dt * 5));
 
     // Écrasement (ressort) et petit saut
