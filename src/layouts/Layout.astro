@@ -4,6 +4,7 @@
 // et ses balises <title>/<meta> dans <slot name="head" />.
 import Header from "../components/Header.astro";
 import Footer from "../components/Footer.astro";
+import ClayBall from "../components/ClayBall.astro";
 interface Props {
   current: "home" | "projects" | "about";
   caseStudy?: boolean; // étude de cas : en-tête compact, pied de page étroit
@@ -98,7 +99,8 @@ header{position:relative;z-index:20}
 <a class="skip" href="#main">Skip to content</a>
 
 
-<div style="background:var(--bg);color:var(--denim);font-family:'Instrument Sans',sans-serif;width:100%;min-height:100vh;display:flex;flex-direction:column">
+<div style="background:var(--bg);color:var(--denim);font-family:'Instrument Sans',sans-serif;width:100%;min-height:100vh;display:flex;flex-direction:column;position:relative">
+{!caseStudy && <ClayBall />}
 <div style="position:relative;overflow:hidden"><div style={`position:relative;z-index:1;padding-bottom:${padBottom}px`}>
 
 <Header current={current} compact={caseStudy} />

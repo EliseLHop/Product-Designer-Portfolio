@@ -1,0 +1,421 @@
+// La boule d'argile : un petit personnage curieux et un peu maladroit.
+//
+// 1. Un shader dessine la boule dans un petit <canvas> carré (forme, matière, yeux, ombre).
+// 2. Un « cerveau » choisit où elle va : un titre, une carte survolée, la souris…
+// 3. Un ressort l'y emmène : elle prend de l'élan, dépasse un peu, puis revient.
+//
+// Le verre (glass.ts) lit `ball` pour la déformer quand elle passe derrière une carte.
+
+// ---------- Réglages faciles à modifier
+export const BALL_SETTINGS = {
+  radius: 56,        // rayon sur ordinateur, en pixels
+  radiusMobile: 32,  // rayon sur téléphone
+  stiffness: 24,     // force du ressort : plus haut = plus vive
+  damping: 5,        // frein : plus bas = plus maladroite
+  eyes: true,        // deux petits trous dans l'argile (?yeux=non dans l'adresse pour comparer)
+};
+
+/** Position de la boule dans la page, partagée avec le verre. */
+export const ball = {
+  canvas: null as HTMLCanvasElement | null,
+  x: 0, y: 0,   // centre, en pixels depuis le haut de la page
+  size: 0,      // côté du canvas, en pixels
+};
+
+const EXTENT = 1.6; // le canvas montre 1,6 rayon de chaque côté du centre
+
+const VERTEX = `attribute vec2 a; void main(){ gl_Position = vec4(a, 0., 1.); }`;
+
+const FRAGMENT = `
+precision highp float;
+uniform float u_size;        // taille du canvas en pixels
+uniform mat3 u_roll;         // rotation de l'argile quand elle roule
+uniform mat3 u_face;         // direction du regard
+uniform float u_tilt;        // elle se penche
+uniform float u_squash;      // > 0 étirée, < 0 écrasée
+uniform float u_open;        // yeux : 1 ouverts, 0 fermés
+uniform float u_eyeSize;
+uniform float u_eyes;        // 1 avec les yeux, 0 sans
+uniform float u_lift;        // hauteur du petit saut
+uniform sampler2D u_grain;   // grain de l'argile, tiré de la photo d'Elise
+
+float smax(float a, float b, float k) {
+  float h = max(k - abs(a - b), 0.0) / k;
+  return max(a, b) + h * h * k * 0.25;
+}
+float segment(vec3 p, vec3 a, vec3 b) {
+  vec3 pa = p - a, ba = b - a;
+  return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+}
+// Passe d'un point de l'écran à un point de la boule au repos (penchée, écrasée…)
+vec3 pose(vec3 p) {
+  float c = cos(u_tilt), s = sin(u_tilt);
+  p.y += 0.86;                               // elle pivote et s'écrase depuis le sol
+  p.xy = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+  p.y /= 1.0 + u_squash;
+  p.xz *= 1.0 + u_squash * 0.5;
+  p.y -= 0.86;
+  return p;
+}
+float eyeDistance(vec3 q) {
+  vec3 f = u_face * q;
+  f.x = abs(f.x);                            // deux yeux d'un coup, par symétrie
+  vec3 e = f - vec3(0.215, 0.10, 0.955);
+  e.y /= 0.18 + 1.12 * u_open;
+  return length(e) / u_eyeSize;
+}
+float map(vec3 p) {
+  vec3 q = pose(p);
+  vec3 b = u_roll * q;
+  // bosses : quelques vagues larges, pour une forme roulée à la main
+  float r = 0.97
+    + 0.038 * sin(2.3 * b.x + 1.3) * sin(1.9 * b.y + 0.4)
+    + 0.030 * sin(2.9 * b.z + 2.1) * sin(2.2 * b.x - 0.7)
+    + 0.014 * sin(5.1 * b.y + b.z * 3.0) * sin(4.3 * b.x + 1.0);
+  float d = length(q) - r;
+  d = smax(d, -(q.y + 0.86), 0.22);          // dessous un peu aplati
+  // la cicatrice
+  float scar = min(segment(b, vec3(0.80, 0.20, 0.56), vec3(0.88, 0.05, 0.47)),
+                   segment(b, vec3(0.88, 0.05, 0.47), vec3(0.95, 0.00, 0.30)));
+  d = smax(d, 0.035 - scar, 0.07);
+  if (u_eyes > 0.5) d = smax(d, (1.0 - eyeDistance(q)) * 0.075, 0.035);
+  return d * 0.8;
+}
+float grain(vec3 b, vec3 n) {
+  vec3 w = pow(abs(n), vec3(3.0)); w /= w.x + w.y + w.z;
+  return texture2D(u_grain, b.yz * 0.8).r * w.x
+       + texture2D(u_grain, b.xz * 0.8).r * w.y
+       + texture2D(u_grain, b.xy * 0.8).r * w.z;
+}
+void main() {
+  vec2 uv = (gl_FragCoord.xy / u_size * 2.0 - 1.0) * ${EXTENT.toFixed(1)};
+  float px = 2.0 * ${EXTENT.toFixed(1)} / u_size;
+
+  // ombre bleue posée au sol, plus légère quand elle saute
+  vec2 g = (uv - vec2(0.10, -0.88)) / vec2(0.92 + u_lift * 0.2, 0.20);
+  float shadow = exp(-dot(g, g) * 1.4) * 0.42 / (1.0 + u_lift * 3.0);
+  // l'ombre s'éteint avant le bord du canvas
+  shadow *= smoothstep(1.58, 1.2, max(abs(uv.x), abs(uv.y)));
+  vec4 col = vec4(vec3(0.16, 0.33, 0.55) * shadow, shadow);
+
+  vec2 body = uv - vec2(0.0, u_lift);
+  if (length(body) < 1.4) {
+    vec3 p = vec3(body, 1.5);
+    float nearest = 1.0, t = 0.0;
+    bool hit = false;
+    for (int i = 0; i < 40; i++) {
+      float d = map(p - vec3(0.0, 0.0, t));
+      nearest = min(nearest, d);
+      if (d < 0.002) { hit = true; break; }
+      t += d;
+      if (t > 2.6) break;
+    }
+    float alpha = hit ? 1.0 : 1.0 - smoothstep(0.0, px * 1.2, nearest);
+    if (alpha > 0.0) {
+      p.z -= t;
+      if (!hit) p.z = 0.0;
+      vec2 e = vec2(0.006, -0.006);
+      vec3 n = normalize(e.xyy * map(p + e.xyy) + e.yyx * map(p + e.yyx) + e.yxy * map(p + e.yxy) + e.xxx * map(p + e.xxx));
+      vec3 q = pose(p), b = u_roll * q;
+      float gr = grain(b, normalize(b)) - 0.5;
+
+      // lumière douce venant du haut à gauche, comme sur les cartes
+      float key = dot(n, normalize(vec3(-0.55, 0.70, 0.62)));
+      float light = smoothstep(-0.55, 1.0, key + gr * 0.5);
+      float sky = 0.5 + 0.5 * n.y;
+      vec3 clay = vec3(0.965, 0.950, 0.935) * (1.0 + gr * 0.55);
+      vec3 shade = mix(vec3(0.53, 0.61, 0.74), vec3(0.72, 0.80, 0.90), sky); // ombres bleutées
+      vec3 c = clay * mix(shade, vec3(1.03, 1.02, 1.0), light);
+      c *= 1.0 - 0.22 * smoothstep(-0.45, -0.95, q.y);                       // contact avec le sol
+      if (u_eyes > 0.5) {
+        float eye = 1.0 - smoothstep(1.02, 1.22, eyeDistance(q));
+        c = mix(c, vec3(0.118, 0.227, 0.373) * (0.85 + 0.3 * light), eye);   // denim #1E3A5F
+      }
+      col = mix(col, vec4(min(c, 1.0), 1.0), alpha);
+    }
+  }
+  gl_FragColor = col; // couleurs déjà multipliées par l'opacité
+}`;
+
+// ---------- Petites maths : matrices 3×3 rangées par lignes
+type Mat = number[];
+const mul = (a: Mat, b: Mat): Mat =>
+  [0, 1, 2].flatMap((i) => [0, 1, 2].map((j) => a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j]));
+const rotX = (a: number): Mat => [1, 0, 0, 0, Math.cos(a), -Math.sin(a), 0, Math.sin(a), Math.cos(a)];
+const rotY = (a: number): Mat => [Math.cos(a), 0, Math.sin(a), 0, 1, 0, -Math.sin(a), 0, Math.cos(a)];
+const rotZ = (a: number): Mat => [Math.cos(a), -Math.sin(a), 0, Math.sin(a), Math.cos(a), 0, 0, 0, 1];
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+function createRenderer(canvas: HTMLCanvasElement) {
+  // preserveDrawingBuffer : le verre doit pouvoir relire l'image de la boule
+  const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
+  if (!gl) return null;
+  const program = gl.createProgram()!;
+  for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]] as const) {
+    const shader = gl.createShader(type)!;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      console.warn(gl.getShaderInfoLog(shader));
+      return null;
+    }
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+  gl.useProgram(program);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.bindAttribLocation(program, 0, "a");
+  gl.vertexAttribPointer(gl.getAttribLocation(program, "a"), 2, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(gl.getAttribLocation(program, "a"));
+  // gris neutre en attendant que l'image du grain soit chargée
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
+  return { gl, u: (name: string) => gl.getUniformLocation(program, name) };
+}
+
+export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
+  const renderer = createRenderer(canvas);
+  if (!renderer) return;
+  const { gl, u } = renderer;
+  const s = BALL_SETTINGS;
+  const eyes = s.eyes && new URLSearchParams(location.search).get("yeux") !== "non";
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const canHover = matchMedia("(hover: hover) and (pointer: fine)").matches;
+
+  let radius = s.radius;
+  let x = 0, y = 0, vx = 0, vy = 0;      // position et vitesse dans la page
+  let roll: Mat = mul(rotZ(0.15), rotY(0.35)); // la cicatrice est visible au départ
+  let yaw = 0, pitch = 0, tilt = 0;      // regard et inclinaison
+  let squash = 0, squashV = 0, lift = 0, liftV = 0;
+  let eyeSize = 1, open = 1, nextBlink = 2, blink = 0;
+  let glanceX = 0, glanceY = 0, nextGlance = 1;
+  let mouseX = 0, mouseY = 0, mouseAt = -1e9, mouseSeen = false; // souris (dans la fenêtre)
+  let hovered: HTMLElement | null = null;
+
+  // Les titres servent de points de repos
+  const titles = Array.from(document.querySelectorAll<HTMLElement>("main h1:not(.sr-only), main h2, footer h2"));
+  const cards = Array.from(document.querySelectorAll<HTMLElement>("main .card"));
+
+  function resize() {
+    radius = innerWidth < 769 ? s.radiusMobile : s.radius;
+    ball.size = radius * 2 * EXTENT;
+    canvas.style.width = canvas.style.height = `${ball.size}px`;
+    // taille en puissance de 2 : le verre en a besoin pour flouter l'image
+    canvas.width = canvas.height = ball.size * Math.min(devicePixelRatio || 1, 2) > 300 ? 512 : 256;
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+
+  const keepInside = (px: number) => clamp(px, radius * 1.05, layer.clientWidth - radius * 1.05);
+
+  /** Où veut-elle aller ? (en pixels dans la page) */
+  function target(now: number) {
+    const top = scrollY, vh = innerHeight;
+
+    // 1. Curieuse : la carte survolée, ou sur téléphone celle au centre de l'écran
+    let card = hovered;
+    if (!canHover) {
+      card = cards.find((c) => {
+        const r = c.getBoundingClientRect();
+        return r.top < vh * 0.5 && r.bottom > vh * 0.5;
+      }) ?? null;
+    }
+    if (card) {
+      const r = card.getBoundingClientRect();
+      // carte large : elle se glisse à moitié derrière le bord droit ;
+      // carte verticale : elle dépasse au-dessus du coin
+      const side = card.classList.contains("horizontal") && innerWidth > 900;
+      const px = side ? r.right - radius * 0.15 : r.right - radius * 1.7;
+      const py = side ? r.top + r.height * 0.45 : r.top - radius * 0.62;
+      return { x: keepInside(px), y: clamp(py, 70 + radius, vh - radius) + top, card };
+    }
+
+    // 2. Un titre bien visible : elle se pose dans l'espace vide à côté
+    let index = 0;
+    titles.forEach((title, i) => { if (title.getBoundingClientRect().top < vh * 0.72) index = i; });
+    const title = titles[index];
+    const t = title.getBoundingClientRect();
+    const box = title.parentElement!.getBoundingClientRect();
+    let px: number, py: number;
+    if (title.tagName === "H1") {
+      px = t.left + t.width / 2;                    // sous le grand titre de l'accueil
+      py = t.bottom + (innerWidth < 769 ? radius * 1.6 : radius * 2.4);
+      if (cards.length === 0) { px = box.right - radius * 1.6; py = t.top + t.height / 2; }
+    } else {
+      px = Math.min(box.right, innerWidth) - radius * 1.8;
+      py = t.top + t.height / 2;
+    }
+    // 3. Titre passé : elle accompagne la lecture dans la marge, un côté puis l'autre
+    if (py < 90 + radius) {
+      const margin = radius * 0.6;
+      px = index % 2 ? box.left - margin : box.right + margin;
+      py = vh * 0.6;
+    }
+    // 4. La souris vient de s'arrêter : elle s'approche un moment, sans la coller
+    const still = now - mouseAt;
+    if (canHover && mouseSeen && still > 0.7 && still < 4) {
+      const dx = mouseX - px, dy = mouseY - py, d = Math.hypot(dx, dy) || 1;
+      const step = Math.min(Math.max(d - radius * 2.6, 0) * 0.4, 120);
+      px += (dx / d) * step;
+      py += (dy / d) * step * 0.5; // surtout sur le côté, pour ne pas passer derrière le titre
+    }
+    return { x: keepInside(px), y: py + top, card: null };
+  }
+
+  function draw() {
+    gl.uniform1f(u("u_size"), canvas.width);
+    // WebGL lit les matrices par colonnes : envoyer nos lignes telles quelles donne
+    // la rotation inverse, exactement ce qu'il faut pour passer de l'écran à la boule.
+    gl.uniformMatrix3fv(u("u_roll"), false, roll);
+    gl.uniformMatrix3fv(u("u_face"), false, mul(rotY(yaw), rotX(-pitch)));
+    gl.uniform1f(u("u_tilt"), tilt);
+    gl.uniform1f(u("u_squash"), squash);
+    gl.uniform1f(u("u_open"), open);
+    gl.uniform1f(u("u_eyeSize"), 0.088 * eyeSize);
+    gl.uniform1f(u("u_eyes"), eyes ? 1 : 0);
+    gl.uniform1f(u("u_lift"), Math.max(lift, 0));
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    ball.x = x;
+    ball.y = y;
+    canvas.style.transform = `translate(${x - ball.size / 2}px, ${y - ball.size / 2}px)`;
+  }
+
+  function surprise(force = 1) {
+    squashV -= 5 * force;
+    liftV = 2.6 * force;
+    eyeSize = 1 + 0.45 * force;
+    blink = 0;
+  }
+
+  function step(dt: number, now: number) {
+    const goal = target(now);
+
+    // Trop loin (grand saut dans la page) : elle réapparaît juste hors de l'écran et rattrape
+    const top = scrollY, vh = innerHeight;
+    if (y < top - radius * 3) { y = top - radius * 2; }
+    if (y > top + vh + radius * 3) { y = top + vh + radius * 2; }
+
+    // Le ressort. La distance est plafonnée pour qu'elle roule au lieu de se téléporter.
+    let dx = goal.x - x, dy = goal.y - y;
+    const d = Math.hypot(dx, dy), cap = 300;
+    if (d > cap) { dx *= cap / d; dy *= cap / d; }
+    vx += (dx * s.stiffness - vx * s.damping) * dt;
+    vy += (dy * s.stiffness - vy * s.damping) * dt;
+    x += vx * dt;
+    y += vy * dt;
+    // elle roule de la distance parcourue
+    roll = mul(mul(rotZ((-vx * dt) / radius), rotX((vy * dt) / radius)), roll);
+
+    // Le regard : la souris si elle est là, sinon la carte ou de petits coups d'œil
+    if (now > nextGlance) {
+      nextGlance = now + 1.4 + Math.random() * 2.2;
+      glanceX = (Math.random() - 0.5) * 0.8;
+      glanceY = (Math.random() - 0.5) * 0.35;
+    }
+    let lookX = glanceX, lookY = glanceY;
+    if (canHover && mouseSeen) {
+      lookX = clamp((mouseX - x) / 420, -0.6, 0.6);
+      lookY = clamp((y - top - mouseY) / 420, -0.45, 0.4);
+    } else if (goal.card) {
+      const r = goal.card.getBoundingClientRect();
+      lookX = clamp((r.left + r.width / 2 - x) / 260, -0.5, 0.5) + glanceX * 0.3;
+      lookY = -0.5 + glanceY * 0.3;
+    }
+    // au-dessus d'une carte, le regard reste assez haut pour que les yeux dépassent du bord
+    if (goal.card) lookY = Math.max(lookY, -0.22);
+    const ease = 1 - Math.exp(-dt * 7);
+    yaw += (lookX - yaw) * ease;
+    pitch += (lookY - pitch) * ease;
+    // elle se penche vers ce qu'elle regarde, surtout devant une carte
+    const lean = lookX * (goal.card ? 0.3 : 0.12) + clamp(vx / 2600, -0.2, 0.2);
+    tilt += (lean - tilt) * (1 - Math.exp(-dt * 5));
+
+    // Écrasement (ressort) et petit saut
+    const breath = Math.sin(now * 1.7) * 0.012;
+    squashV += ((breath - squash) * 210 - squashV * 11) * dt;
+    squash = clamp(squash + squashV * dt, -0.32, 0.25);
+    if (lift > 0 || liftV > 0) {
+      liftV -= 13 * dt;
+      lift += liftV * dt;
+      if (lift <= 0) { squashV += liftV * 1.3; lift = 0; liftV = 0; } // atterrissage
+    }
+
+    // Clignements
+    eyeSize += (1 - eyeSize) * (1 - Math.exp(-dt * 2.2));
+    if (now > nextBlink) { blink = 0.16; nextBlink = now + 2 + Math.random() * 3.5; }
+    blink = Math.max(0, blink - dt);
+    open = blink > 0 ? Math.abs(blink / 0.08 - 1) : 1;
+  }
+
+  resize();
+  const first = target(0);
+  x = first.x;
+  y = first.y;
+  ball.canvas = canvas;
+  draw();
+  canvas.style.opacity = "1";
+
+  // Le grain de l'argile
+  const image = new Image();
+  image.onload = () => {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    draw();
+  };
+  image.src = "/images/clay-grain.webp";
+
+  // Animations désactivées dans le système : elle reste posée sous le titre, immobile.
+  if (reducedMotion) {
+    const place = () => {
+      resize();
+      const t = target(0);
+      // coordonnées calculées comme si la page était en haut
+      if (scrollY < 50) { x = t.x; y = t.y; }
+      draw();
+    };
+    addEventListener("resize", place);
+    document.fonts?.ready.then(place);
+    return;
+  }
+
+  addEventListener("resize", resize);
+  if (canHover) {
+    addEventListener("pointermove", (e) => {
+      mouseX = e.clientX;
+      mouseY = e.clientY;
+      mouseAt = performance.now() / 1000;
+      mouseSeen = true;
+    }, { passive: true });
+    document.documentElement.addEventListener("pointerleave", () => { mouseSeen = false; hovered = null; });
+    cards.forEach((card) => {
+      card.addEventListener("pointerenter", () => { hovered = card; });
+      card.addEventListener("pointerleave", () => { if (hovered === card) hovered = null; });
+    });
+  }
+  // Au scroll, elle oublie la souris et reprend sa route
+  addEventListener("scroll", () => { mouseAt = -1e9; }, { passive: true });
+  // Surprise ! (« click » et non « pointerdown » : faire défiler avec le doigt ne la fait pas sursauter)
+  addEventListener("click", (e) => {
+    const near = Math.hypot(e.clientX - x, e.clientY - (y - scrollY)) < radius * 1.25;
+    const onCard = (e.target as HTMLElement).closest?.(".card");
+    if (near) surprise(1);
+    else if (onCard) surprise(0.6);
+  });
+
+  let last = performance.now();
+  function loop(ms: number) {
+    const dt = Math.min((ms - last) / 1000, 0.05);
+    last = ms;
+    // petits pas réguliers : le mouvement est le même sur tous les écrans
+    const steps = Math.max(1, Math.ceil(dt / 0.012));
+    for (let i = 0; i < steps; i++) step(dt / steps, ms / 1000);
+    draw();
+    requestAnimationFrame(loop); // le navigateur met en pause tout seul quand l'onglet est caché
+  }
+  requestAnimationFrame(loop);
+}

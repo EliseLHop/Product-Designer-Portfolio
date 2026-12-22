@@ -3,7 +3,10 @@
 // Principe : un <canvas> placé derrière les cartes dessine le fond ET les vitres.
 // Pour chaque pixel situé dans une carte, le shader va chercher la couleur du fond
 // un peu plus loin (c'est la réfraction), plus fort près des bords, comme une lentille.
+// La boule d'argile (ball.ts) est dessinée ici aussi, pour que le verre la déforme.
 // Le contenu des cartes (image, texte, CTA) reste en HTML par-dessus.
+
+import { ball } from "./ball";
 
 export type GlassSettings = {
   refraction: number; // 0–100, Figma : 86
@@ -36,6 +39,8 @@ uniform float u_dpr;         // densité de l'écran (2 sur un écran Retina)
 uniform vec4 u_cards[${MAX_CARDS}]; // x, y, largeur, hauteur de chaque carte (pixels, origine en bas à gauche)
 uniform int u_count;
 uniform float u_radius;      // arrondi des cartes
+uniform sampler2D u_ball;    // image de la boule
+uniform vec3 u_ballPos;      // centre x, y et taille (pixels) ; taille 0 = pas de boule
 uniform float u_refraction, u_depth, u_dispersion, u_frost, u_splay, u_light;
 
 // ---------- Le fond provisoire : des formes douces aux couleurs de la charte
@@ -53,13 +58,29 @@ vec3 background(vec2 p) {
   col = blob(col, uv * u_res, u_res * vec2(0.82 + 0.04 * cos(t * 0.9), 0.62 + 0.05 * sin(t * 1.1)), s * 0.20, vec3(0.561, 0.788, 1.000), 0.85); // #8FC9FF
   col = blob(col, uv * u_res, u_res * vec2(0.50 + 0.06 * sin(t * 0.7), 0.30 + 0.04 * cos(t * 1.4)), s * 0.26, vec3(0.741, 0.878, 0.996), 0.85); // #BDE0FE
   col = blob(col, uv * u_res, u_res * vec2(0.30 + 0.05 * cos(t * 1.2), 0.12 + 0.03 * sin(t)), s * 0.16, vec3(0.561, 0.788, 1.000), 0.60);
-  // fines lignes diagonales très légères, pour qu'on voie la déformation même sur les zones unies
-  float lines = smoothstep(0.92, 1.0, sin((p.x + p.y) / (14.0 * u_dpr)) * 0.5 + 0.5);
-  col = mix(col, col * 0.86, lines * 0.25);
   // le fond s'estompe en haut et en bas de la section, pour se fondre dans le bleu clair de la page
   float fadeSize = 180.0 * u_dpr;
   float fade = smoothstep(0.0, fadeSize, p.y) * smoothstep(0.0, fadeSize, u_res.y - p.y);
   return mix(vec3(0.898, 0.941, 0.980), col, fade);
+}
+
+// ---------- La boule d'argile, posée sur le fond. blur : 0 = nette, 2 à 3 = vue à travers le givre
+vec4 ballAt(vec2 p, float blur) {
+  if (u_ballPos.z < 1.0) return vec4(0.0);
+  vec2 uv = (p - u_ballPos.xy) / u_ballPos.z + 0.5;
+  vec4 c = texture2D(u_ball, clamp(uv, 0.0, 1.0), blur);
+  vec2 inside = step(vec2(0.0), uv) * step(uv, vec2(1.0));
+  return c * inside.x * inside.y;
+}
+vec3 withBall(vec3 col, vec2 p) {
+  vec4 b = ballAt(p, 0.0);
+  return col * (1.0 - b.a) + b.rgb;
+}
+vec3 withFrostedBall(vec3 col, vec2 p) {
+  float r = u_frost * 0.035 * u_dpr;
+  vec4 b = (ballAt(p, 2.0) * 2.0 + ballAt(p + vec2(r, r), 2.0) + ballAt(p + vec2(-r, r), 2.0)
+          + ballAt(p + vec2(r, -r), 2.0) + ballAt(p + vec2(-r, -r), 2.0)) / 6.0;
+  return col * (1.0 - b.a) + b.rgb;
 }
 
 // ---------- Forme de la carte : distance signée à un rectangle arrondi
@@ -82,7 +103,7 @@ vec3 frosted(vec2 p) {
 
 void main() {
   vec2 p = gl_FragCoord.xy;
-  vec3 col = background(p);
+  vec3 col = withBall(background(p), p);
 
   for (int i = 0; i < ${MAX_CARDS}; i++) {
     if (i >= u_count) break;
@@ -113,9 +134,9 @@ void main() {
     // Dispersion : rouge, vert et bleu ne sont pas déviés exactement pareil
     float disp = u_dispersion / 100.0 * 0.6;
     vec3 glass;
-    glass.r = frosted(p + offset * (1.0 + disp)).r;
-    glass.g = frosted(p + offset).g;
-    glass.b = frosted(p + offset * (1.0 - disp)).b;
+    glass.r = withFrostedBall(frosted(p + offset * (1.0 + disp)), p + offset * (1.0 + disp)).r;
+    glass.g = withFrostedBall(frosted(p + offset), p + offset).g;
+    glass.b = withFrostedBall(frosted(p + offset * (1.0 - disp)), p + offset * (1.0 - disp)).b;
 
     // Light : reflet sur le bord du côté de la lumière, ombre légère du côté opposé
     // direction vers la lumière : -45° = en haut à gauche, comme dans Figma
@@ -180,6 +201,27 @@ export function mountGlass(section: HTMLElement, canvas: HTMLCanvasElement, sett
   let frame = 0;
   const start = performance.now();
 
+  // L'image de la boule, relue à chaque image quand elle est dans la section
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+
+  function updateBall() {
+    const box = section.getBoundingClientRect();
+    const cx = ball.x - box.left;
+    const cy = ball.y - scrollY - box.top;
+    const near = ball.canvas && cy > -ball.size && cy < box.height + ball.size;
+    if (near) {
+      gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, gl!.RGBA, gl!.UNSIGNED_BYTE, ball.canvas!);
+      gl!.generateMipmap(gl!.TEXTURE_2D);
+    }
+    gl!.uniform3f(u("u_ballPos"), cx * dpr, (box.height - cy) * dpr, near ? ball.size * dpr : 0);
+  }
+
   // Position des cartes, relative au canvas (recalculée seulement quand la taille change)
   function layout() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -215,6 +257,7 @@ export function mountGlass(section: HTMLElement, canvas: HTMLCanvasElement, sett
   function draw() {
     const t = settings.animate && !reducedMotion ? (performance.now() - start) / 1000 : 0;
     gl!.uniform1f(u("u_time"), t);
+    updateBall();
     gl!.drawArrays(gl!.TRIANGLES, 0, 3);
   }
 

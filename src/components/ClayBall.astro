@@ -1,0 +1,17 @@
+---
+// La boule d'argile qui accompagne la visite (accueil, Projects, About).
+// Purement décorative : cachée aux lecteurs d'écran, et elle ne bloque jamais un clic.
+---
+<div class="ball-layer" aria-hidden="true"><canvas data-ball></canvas></div>
+
+<script>
+  import { mountBall } from "../scripts/ball";
+  const canvas = document.querySelector<HTMLCanvasElement>("[data-ball]");
+  if (canvas) mountBall(canvas.parentElement!, canvas);
+</script>
+
+<style>
+  /* La couche couvre toute la page, derrière le contenu */
+  .ball-layer { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+  canvas { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity 0.6s; will-change: transform; }
+</style>
