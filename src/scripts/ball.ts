@@ -1,7 +1,9 @@
 // La boule d'argile : un petit personnage curieux et un peu maladroit.
 //
 // 1. Un shader dessine la boule dans un petit <canvas> carré (forme, matière, yeux, ombre).
-// 2. Un « cerveau » choisit où elle va : un titre, une carte survolée, la souris…
+// 2. Un « cerveau » choisit où elle se pose : entre deux cartes, près d'un titre…
+//    Elle y reste pendant qu'on lit, et regarde la carte du dessus puis celle du dessous.
+//    Quand elle arrive trop haut dans l'écran, elle sort par le côté et revient plus bas.
 // 3. Elle y roule tranquillement : départ progressif, puis elle ralentit et se pose.
 //
 // Le verre (glass.ts) lit `ball` pour la déformer quand elle passe derrière une carte.
@@ -240,66 +242,119 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
 
   const keepInside = (px: number) => clamp(px, radius * 1.05, layer.clientWidth - radius * 1.05);
 
-  /** Où veut-elle aller ? (en pixels dans la page) */
+  // ---------- Ses places dans la page
+  type Perch = {
+    key: HTMLElement;            // l'élément auquel la place est liée
+    x: number; y: number;        // position dans la page
+    above: HTMLElement | null;   // la carte juste au-dessus
+    below: HTMLElement | null;   // la carte juste en dessous
+  };
+
+  /** Posée sur le bord supérieur d'une carte, donc dans l'espace qui la sépare de la précédente. */
+  function perchOn(card: HTMLElement, side: number, above: HTMLElement | null): Perch {
+    const r = card.getBoundingClientRect();
+    // à droite, à gauche, au milieu, et on recommence
+    const px = [r.right - radius * 1.7, r.left + radius * 1.7, r.left + r.width / 2][side % 3];
+    return { key: card, x: keepInside(px), y: r.top + scrollY - radius * 0.88, above, below: card };
+  }
+
+  function perches(): Perch[] {
+    const list: Perch[] = [];
+    const top = scrollY;
+    for (const title of titles) {
+      if (title.parentElement!.querySelector(".card")) continue; // la première carte s'en charge
+      const t = title.getBoundingClientRect();
+      const box = title.parentElement!.getBoundingClientRect();
+      const footer = title.closest("footer");
+      let px = Math.min(box.right, innerWidth) - radius * 1.8;    // dans le vide à droite du titre
+      let py = t.top + t.height / 2;
+      if (title.tagName === "H1" && cards.length) {               // sous le grand titre de l'accueil
+        px = t.left + t.width / 2;
+        py = t.bottom + (innerWidth < 769 ? radius * 1.6 : radius * 2.4);
+      } else if (footer && innerWidth < 769) {                    // fin de page : au milieu, sous les liens
+        px = innerWidth / 2;
+        py = footer.getBoundingClientRect().bottom - radius * 1.5;
+      }
+      list.push({ key: title, x: keepInside(px), y: py + top, above: null, below: null });
+    }
+    // une seule place par rangée de cartes
+    let rowTop = -1e9, side = 0, previous: HTMLElement | null = null;
+    for (const card of cards) {
+      const cardTop = card.getBoundingClientRect().top;
+      if (Math.abs(cardTop - rowTop) > 10) {
+        // au-dessus de la première carte d'une section, il y a un titre et non une carte
+        const near = previous && cardTop - previous.getBoundingClientRect().bottom < 140 ? previous : null;
+        list.push(perchOn(card, side++, near));
+        rowTop = cardTop;
+      }
+      previous = card;
+    }
+    return list;
+  }
+
+  let home: Perch;                    // sa place actuelle
+  let next: Perch | null = null;      // sa prochaine place, pendant qu'elle sort de l'écran
+  let exit = 1;                       // côté par lequel elle sort : 1 = droite, -1 = gauche
+  let looking: HTMLElement | null = null; // la carte qu'elle regarde
+
+  /** Choisit sa place (une fois par image). */
+  function decide() {
+    const list = perches();
+    const vh = innerHeight;
+    const onScreen = (p: Perch) => (p.y - scrollY) / vh; // 0 = haut de l'écran, 1 = bas
+    home = list.find((p) => p.key === home.key) ?? (cards.includes(home.key) ? perchOn(home.key, 0, null) : list[0]);
+    if (next) next = list.find((p) => p.key === next!.key) ?? next;
+
+    let wish = next ?? home;
+    if (hovered) {
+      // carte survolée : elle vient se poser dessus
+      wish = home.key === hovered ? home : list.find((p) => p.key === hovered) ?? perchOn(hovered, 0, null);
+    } else if (onScreen(wish) < 0.2 || onScreen(wish) > 0.97) {
+      // trop haut (ou sortie de l'écran) : la place visible la mieux située, un peu sous le milieu
+      const visible = list.filter((p) => onScreen(p) > 0.22 && onScreen(p) < 0.95);
+      visible.sort((a, b) => Math.abs(onScreen(a) - 0.65) - Math.abs(onScreen(b) - 0.65));
+      if (visible.length) wish = visible[0];
+    }
+
+    if (wish.key === home.key) next = null;
+    else if (Math.abs(wish.y - y) < radius * 3) { home = wish; next = null; } // tout près : elle y roule
+    else {
+      if (!next) exit = home.x < layer.clientWidth * 0.4 ? -1 : 1; // elle sort par le bord le plus proche
+      next = wish;
+    }
+
+    if (next) {
+      const W = layer.clientWidth, sy = y - scrollY;
+      const gone = x < -radius * 1.4 || x > W + radius * 1.4 || sy < -radius * 1.5 || sy > vh + radius * 1.5;
+      if (gone) {
+        // hors de vue : elle rentre à la hauteur de sa nouvelle place, par le côté de celle-ci
+        home = next;
+        next = null;
+        const enter = home.x < W * 0.4 ? -1 : home.x > W * 0.6 ? 1 : -exit;
+        x = enter < 0 ? -radius * 1.4 : W + radius * 1.4;
+        y = home.y;
+        vx = vy = 0;
+      }
+    }
+
+    // La carte qu'elle regarde : celle du dessus tant qu'on la lit, puis celle du dessous
+    const place = onScreen(home);
+    if (!home.above) looking = home.below;
+    else if (place > 0.6) looking = home.above;
+    else if (place < 0.53 || !looking) looking = home.below;
+  }
+
+  /** Le point vers lequel elle roule. */
   function target(now: number) {
-    const top = scrollY, vh = innerHeight;
-
-    // 1. Curieuse : la carte survolée, ou sur téléphone celle au centre de l'écran
-    let card = hovered;
-    if (!canHover) {
-      card = cards.find((c) => {
-        const r = c.getBoundingClientRect();
-        // un peu de marge, pour qu'elle ne reparte pas dans l'espace entre deux cartes
-        return r.top < vh * 0.62 && r.bottom > vh * 0.5;
-      }) ?? null;
-    }
-    if (card) {
-      const r = card.getBoundingClientRect();
-      // Elle change de place à chaque carte : à droite, à gauche, au milieu…
-      const n = cards.indexOf(card);
-      // sur ordinateur, une carte large sur deux : à moitié cachée derrière le bord droit
-      const side = card.classList.contains("horizontal") && innerWidth > 900 && n % 2 === 0;
-      const spot = [r.right - radius * 1.7, r.left + radius * 1.7, r.left + r.width / 2][n % 3];
-      const px = side ? r.right - radius * 0.15 : spot;
-      const py = side ? r.top + r.height * 0.45 : r.top - radius * 0.62;
-      return { x: keepInside(px), y: clamp(py, 70 + radius, vh - radius) + top, card };
-    }
-
-    // 2. Un titre bien visible : elle se pose dans l'espace vide à côté
-    let index = 0;
-    titles.forEach((title, i) => { if (title.getBoundingClientRect().top < vh * 0.72) index = i; });
-    const title = titles[index];
-    const t = title.getBoundingClientRect();
-    const box = title.parentElement!.getBoundingClientRect();
-    let px: number, py: number;
-    if (title.tagName === "H1") {
-      px = t.left + t.width / 2;                    // sous le grand titre de l'accueil
-      py = t.bottom + (innerWidth < 769 ? radius * 1.6 : radius * 2.4);
-      if (cards.length === 0) { px = box.right - radius * 1.6; py = t.top + t.height / 2; }
-    } else {
-      px = Math.min(box.right, innerWidth) - radius * 1.8;
-      py = t.top + t.height / 2;
-    }
-    // 3. Titre passé : elle accompagne la lecture dans la marge, un côté puis l'autre
-    if (py < 90 + radius) {
-      const margin = radius * 0.6;
-      px = index % 2 ? box.left - margin : box.right + margin;
-      py = vh * 0.6;
-    }
-    // Fin de page sur téléphone : elle t'attend au milieu, sous les liens de contact
-    if (innerWidth < 769 && title.closest("footer")) {
-      const end = title.closest("footer")!.getBoundingClientRect().bottom - radius * 1.5;
-      if (end < vh) { px = innerWidth / 2; py = end; }
-    }
-    // 4. La souris vient de s'arrêter : elle s'approche un moment, sans la coller
+    if (next) return { x: exit > 0 ? layer.clientWidth + radius * 4 : -radius * 4, y: home.y };
+    let px = home.x, py = home.y;
+    // La souris vient de s'arrêter : elle s'approche un moment, sans la coller
     const still = now - mouseAt;
-    if (canHover && mouseSeen && still > 0.7 && still < 4) {
-      const dx = mouseX - px, dy = mouseY - py, d = Math.hypot(dx, dy) || 1;
-      const step = Math.min(Math.max(d - radius * 2.6, 0) * 0.4, 120);
-      px += (dx / d) * step;
-      py += (dy / d) * step * 0.5; // surtout sur le côté, pour ne pas passer derrière le titre
+    if (canHover && mouseSeen && !hovered && still > 0.7 && still < 4) {
+      const dx = mouseX - px, dy = mouseY - (py - scrollY), d = Math.hypot(dx, dy) || 1;
+      px += (dx / d) * Math.min(Math.max(d - radius * 2.6, 0) * 0.4, 120);
     }
-    return { x: keepInside(px), y: py + top, card: null };
+    return { x: keepInside(px), y: py };
   }
 
   let lid = 1; // clignement
@@ -337,10 +392,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
   function step(dt: number, now: number) {
     const goal = target(now);
 
-    // Trop loin (grand saut dans la page) : elle réapparaît juste hors de l'écran et rattrape
-    const top = scrollY, vh = innerHeight;
-    if (y < top - radius * 3) { y = top - radius * 2; }
-    if (y > top + vh + radius * 3) { y = top + vh + radius * 2; }
+    const top = scrollY;
 
     // Vitesse voulue : proportionnelle à la distance qui reste (elle ralentit en arrivant), plafonnée
     const dx = goal.x - x, dy = goal.y - y;
@@ -368,19 +420,17 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     if (canHover && mouseSeen) {
       lookX = clamp((mouseX - x) / 420, -0.6, 0.6);
       lookY = clamp((y - top - mouseY) / 420, -0.45, 0.4);
-    } else if (goal.card) {
-      const r = goal.card.getBoundingClientRect();
-      lookX = clamp((r.left + r.width / 2 - x) / 260, -0.5, 0.5) + glanceX * 0.3;
-      lookY = -0.5 + glanceY * 0.3;
+    } else if (looking) {
+      const r = looking.getBoundingClientRect();
+      lookX = clamp((r.left + r.width / 2 - x) / 300, -0.4, 0.4) + glanceX * 0.3;
+      lookY = (looking === home.above ? 0.55 : -0.3) + glanceY * 0.3;
     }
-    // au-dessus d'une carte, le regard reste assez haut pour que les yeux dépassent du bord
-    if (goal.card) lookY = Math.max(lookY, -0.22);
     // Son humeur
     const calm = Math.hypot(vx, vy) < 25;
     if (!calm) { mood = null; nextMood = Math.max(nextMood, now + 0.9); }
-    if (goal.card !== metCard && calm) {         // nouvelle carte : elle se demande ce que tu vas faire
-      metCard = goal.card;
-      if (metCard) { mood = "ask"; moodAt = now + 0.35; }
+    if (looking !== metCard && calm) {           // nouvelle carte : elle se demande ce que tu vas faire
+      metCard = looking;
+      if (metCard && metCard === home.below) { mood = "ask"; moodAt = now + 0.35; }
     }
     if (mood && now > moodAt + MOODS[mood]) {
       lastMood = mood;
@@ -389,7 +439,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     }
     const asleep = calm && !mood && now - activeAt > 14; // plus rien ne bouge : elle somnole
     if (!mood && calm && !asleep && now > nextMood) {
-      const choices = (["ask", "hello", "doubt", "happy"] as Mood[]).filter((m) => m !== lastMood && (m !== "ask" || goal.card));
+      const choices = (["ask", "hello", "doubt", "happy"] as Mood[]).filter((m) => m !== lastMood && (m !== "ask" || looking));
       mood = choices[Math.floor(Math.random() * choices.length)];
       moodAt = now;
     }
@@ -425,7 +475,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     yaw += (lookX - yaw) * ease;
     pitch += (lookY - pitch) * ease;
     // elle se penche vers ce qu'elle regarde, surtout devant une carte
-    const lean = head + lookX * (goal.card ? 0.3 : 0.12) + clamp(vx / 4500, -0.1, 0.1);
+    const lean = head + lookX * (looking ? 0.3 : 0.12) + clamp(vx / 4500, -0.1, 0.1);
     tilt += (lean - tilt) * (1 - Math.exp(-dt * 5));
 
     // La pâte : elle s'arrondit en roulant, puis se tasse doucement quand elle se pose
@@ -452,9 +502,9 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
   }
 
   resize();
-  const first = target(0);
-  x = first.x;
-  y = first.y;
+  home = perches()[0];
+  x = home.x;
+  y = home.y;
   ball.canvas = canvas;
   draw();
   canvas.style.opacity = "1";
@@ -474,9 +524,9 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
   if (reducedMotion) {
     const place = () => {
       resize();
-      const t = target(0);
-      // coordonnées calculées comme si la page était en haut
-      if (scrollY < 50) { x = t.x; y = t.y; }
+      home = perches()[0];
+      x = home.x;
+      y = home.y;
       draw();
     };
     addEventListener("resize", place);
@@ -514,6 +564,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     const dt = clamp((ms - last) / 1000, 0, 0.05); // jamais négatif, même à la première image
     last = ms;
     // petits pas réguliers : le mouvement est le même sur tous les écrans
+    decide();
     const steps = Math.max(1, Math.ceil(dt / 0.012));
     for (let i = 0; i < steps; i++) step(dt / steps, ms / 1000);
     draw();
