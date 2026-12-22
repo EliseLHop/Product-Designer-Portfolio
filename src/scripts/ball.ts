@@ -13,7 +13,8 @@ export const BALL_SETTINGS = {
   speed: 460,        // vitesse maximale, en pixels par seconde
   acceleration: 800, // plus bas = démarrage plus doux
   slowdown: 1.6,     // plus bas = ralentit plus tôt avant d'arriver
-  eyes: true,        // deux petits trous dans l'argile 
+  softness: 1,       // effet pâte à modeler : 0 = dure, 1 = souple
+  eyes: true,        // deux petits trous dans l'argile
 };
 
 /** Position de la boule dans la page, partagée avec le verre. */
@@ -37,6 +38,8 @@ uniform float u_squash;      // > 0 étirée, < 0 écrasée
 uniform float u_open;        // yeux : 1 ouverts, 0 fermés
 uniform float u_eyeSize;
 uniform float u_eyes;        // 1 avec les yeux, 0 sans
+uniform float u_slump;       // 0 = ronde (elle roule), 1 = affaissée (elle est posée)
+uniform vec2 u_drag;         // le haut traîne derrière quand elle avance (côté, profondeur)
 uniform float u_lift;        // hauteur du petit saut
 uniform sampler2D u_grain;   // grain de l'argile, tiré de la photo d'Elise
 
@@ -55,32 +58,36 @@ vec3 pose(vec3 p) {
   p.xy = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
   p.y /= 1.0 + u_squash;
   p.xz *= 1.0 + u_squash * 0.5;
-  p.y -= 0.86;
+  float h = clamp(p.y / 1.8, 0.0, 1.0);      // 0 au sol, 1 en haut
+  p.xz += u_drag * h * h;                    // pâte souple : le haut suit avec un peu de retard
+  p.xz *= 1.0 - 0.13 * u_slump * (1.0 - h) * (1.0 - h); // le bas s'élargit
+  p.y -= 0.86 - 0.13 * u_slump;              // et elle s'enfonce un peu sur elle-même
   return p;
 }
 float eyeDistance(vec3 q) {
-  vec3 f = u_face * q;
+  vec3 f = normalize(u_face * q);
   f.x = abs(f.x);                            // deux yeux d'un coup, par symétrie
-  vec3 e = f - vec3(0.215, 0.10, 0.955);
+  vec3 e = f - vec3(0.215, 0.20, 0.956);
   e.y /= 0.18 + 1.12 * u_open;
   return length(e) / u_eyeSize;
 }
 float map(vec3 p) {
   vec3 q = pose(p);
   vec3 b = u_roll * q;
-  // bosses : quelques vagues larges, pour une forme roulée à la main
-  float r = 0.97
-    + 0.038 * sin(2.3 * b.x + 1.3) * sin(1.9 * b.y + 0.4)
-    + 0.030 * sin(2.9 * b.z + 2.1) * sin(2.2 * b.x - 0.7)
-    + 0.014 * sin(5.1 * b.y + b.z * 3.0) * sin(4.3 * b.x + 1.0);
+  // bosses : elles tournent avec la boule, donc sa silhouette change quand elle roule
+  float r = 0.96
+    + 0.053 * sin(2.3 * b.x + 1.3) * sin(1.9 * b.y + 0.4)
+    + 0.045 * sin(2.9 * b.z + 2.1) * sin(2.2 * b.x - 0.7)
+    + 0.018 * sin(5.1 * b.y + b.z * 3.0) * sin(4.3 * b.x + 1.0);
   float d = length(q) - r;
-  d = smax(d, -(q.y + 0.86), 0.22);          // dessous un peu aplati
   // la cicatrice
-  float scar = min(segment(b, vec3(0.80, 0.20, 0.56), vec3(0.88, 0.05, 0.47)),
-                   segment(b, vec3(0.88, 0.05, 0.47), vec3(0.95, 0.00, 0.30)));
-  d = smax(d, 0.035 - scar, 0.07);
-  if (u_eyes > 0.5) d = smax(d, (1.0 - eyeDistance(q)) * 0.075, 0.035);
-  return d * 0.8;
+  vec3 s = normalize(b);
+  float scar = min(segment(s, vec3(0.80, 0.20, 0.56), vec3(0.88, 0.05, 0.47)),
+                   segment(s, vec3(0.88, 0.05, 0.47), vec3(0.95, 0.00, 0.30)));
+  d += 0.05 * (1.0 - smoothstep(0.0, 0.085, scar));
+  if (u_eyes > 0.5) d += 0.055 * (1.0 - smoothstep(0.65, 1.2, eyeDistance(q)));
+  d = smax(d, -(p.y + 0.86), 0.13);          // bien à plat sur le sol
+  return d * 0.62;
 }
 float grain(vec3 b, vec3 n) {
   vec3 w = pow(abs(n), vec3(3.0)); w /= w.x + w.y + w.z;
@@ -92,29 +99,34 @@ void main() {
   vec2 uv = (gl_FragCoord.xy / u_size * 2.0 - 1.0) * ${EXTENT.toFixed(1)};
   float px = 2.0 * ${EXTENT.toFixed(1)} / u_size;
 
-  // ombre bleue posée au sol, plus légère quand elle saute
-  vec2 g = (uv - vec2(0.10, -0.88)) / vec2(0.92 + u_lift * 0.2, 0.20);
-  float shadow = exp(-dot(g, g) * 1.4) * 0.42 / (1.0 + u_lift * 3.0);
-  // l'ombre s'éteint avant le bord du canvas
-  shadow *= smoothstep(1.58, 1.2, max(abs(uv.x), abs(uv.y)));
+  // On la regarde légèrement d'en haut : on voit qu'elle est posée SUR le sol
+  float ca = cos(0.26), sa = sin(0.26);
+  vec3 dir = vec3(0.0, -sa, -ca);
+  vec3 eyePos = vec3(uv.x, uv.y * ca, -uv.y * sa) - dir * 1.7;
+
+  // L'ombre part de la zone de contact : foncée et serrée au bord, puis très légère
+  vec3 ground = eyePos + dir * ((-0.86 - eyePos.y) / dir.y);
+  float base = mix(0.52, 0.70, u_slump) - u_lift * 0.25;
+  float away = max(length(ground.xz - vec2(0.05, 0.02)) - base, 0.0);
+  float shadow = 0.50 * exp(-away * 11.0) + 0.17 * exp(-away * 3.6);
+  shadow /= 1.0 + u_lift * 3.0;
+  shadow *= smoothstep(1.58, 1.15, max(abs(uv.x), abs(uv.y)));
   vec4 col = vec4(vec3(0.16, 0.33, 0.55) * shadow, shadow);
 
-  vec2 body = uv - vec2(0.0, u_lift);
-  if (length(body) < 1.4) {
-    vec3 p = vec3(body, 1.5);
+  if (length(uv - vec2(0.0, u_lift)) < 1.5) {
+    vec3 p = eyePos - vec3(0.0, u_lift, 0.0);
     float nearest = 1.0, t = 0.0;
     bool hit = false;
-    for (int i = 0; i < 40; i++) {
-      float d = map(p - vec3(0.0, 0.0, t));
+    for (int i = 0; i < 56; i++) {
+      float d = map(p + dir * t);
       nearest = min(nearest, d);
       if (d < 0.002) { hit = true; break; }
       t += d;
-      if (t > 2.6) break;
+      if (t > 3.2) break;
     }
     float alpha = hit ? 1.0 : 1.0 - smoothstep(0.0, px * 1.2, nearest);
     if (alpha > 0.0) {
-      p.z -= t;
-      if (!hit) p.z = 0.0;
+      p += dir * (hit ? t : 1.7);
       vec2 e = vec2(0.006, -0.006);
       vec3 n = normalize(e.xyy * map(p + e.xyy) + e.yyx * map(p + e.yyx) + e.yxy * map(p + e.yxy) + e.xxx * map(p + e.xxx));
       vec3 q = pose(p), b = u_roll * q;
@@ -127,9 +139,9 @@ void main() {
       vec3 clay = vec3(0.965, 0.950, 0.935) * (1.0 + gr * 0.55);
       vec3 shade = mix(vec3(0.53, 0.61, 0.74), vec3(0.72, 0.80, 0.90), sky); // ombres bleutées
       vec3 c = clay * mix(shade, vec3(1.03, 1.02, 1.0), light);
-      c *= 1.0 - 0.22 * smoothstep(-0.45, -0.95, q.y);                       // contact avec le sol
+      c *= 1.0 - 0.22 * smoothstep(-0.55, -0.86, p.y);                       // contact avec le sol
       if (u_eyes > 0.5) {
-        float eye = 1.0 - smoothstep(1.02, 1.22, eyeDistance(q));
+        float eye = 1.0 - smoothstep(0.88, 1.06, eyeDistance(q));
         c = mix(c, vec3(0.118, 0.227, 0.373) * (0.85 + 0.3 * light), eye);   // denim #1E3A5F
       }
       col = mix(col, vec4(min(c, 1.0), 1.0), alpha);
@@ -191,6 +203,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
   let roll: Mat = mul(rotZ(0.15), rotY(0.35)); // la cicatrice est visible au départ
   let yaw = 0, pitch = 0, tilt = 0;      // regard et inclinaison
   let squash = 0, squashV = 0, lift = 0, liftV = 0;
+  let slump = 1, dragX = 0, dragZ = 0;   // déformation de la pâte
   let eyeSize = 1, open = 1, nextBlink = 2, blink = 0;
   let glanceX = 0, glanceY = 0, nextGlance = 1;
   let mouseX = 0, mouseY = 0, mouseAt = -1e9, mouseSeen = false; // souris (dans la fenêtre)
@@ -273,6 +286,8 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     gl.uniformMatrix3fv(u("u_face"), false, mul(rotY(yaw), rotX(-pitch)));
     gl.uniform1f(u("u_tilt"), tilt);
     gl.uniform1f(u("u_squash"), squash);
+    gl.uniform1f(u("u_slump"), slump * s.softness);
+    gl.uniform2f(u("u_drag"), dragX * s.softness, dragZ * s.softness);
     gl.uniform1f(u("u_open"), open);
     gl.uniform1f(u("u_eyeSize"), 0.088 * eyeSize);
     gl.uniform1f(u("u_eyes"), eyes ? 1 : 0);
@@ -307,7 +322,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     const follow = 1 - Math.exp(-dt * 7);
     let ax = ((dx / d) * wanted - vx) * follow, ay = ((dy / d) * wanted - vy) * follow;
     const a = Math.hypot(ax, ay), most = s.acceleration * dt;
-    if (a > most) { ax *= most / a; ay *= most / a; }
+    if (a > most && a > 0) { ax *= most / a; ay *= most / a; }
     vx += ax;
     vy += ay;
     x += vx * dt;
@@ -338,6 +353,12 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
     // elle se penche vers ce qu'elle regarde, surtout devant une carte
     const lean = lookX * (goal.card ? 0.3 : 0.12) + clamp(vx / 4500, -0.1, 0.1);
     tilt += (lean - tilt) * (1 - Math.exp(-dt * 5));
+
+    // La pâte : elle s'arrondit en roulant, puis se tasse doucement quand elle se pose
+    const pace = Math.min(Math.hypot(vx, vy) / 260, 1);
+    slump += (1 - pace * 0.85 - slump) * (1 - Math.exp(-dt * (pace > 0.3 ? 5 : 2.4)));
+    dragX += (clamp(vx / 1900, -0.2, 0.2) - dragX) * (1 - Math.exp(-dt * 6));
+    dragZ += (clamp(vy / 1900, -0.2, 0.2) - dragZ) * (1 - Math.exp(-dt * 6));
 
     // Écrasement (ressort) et petit saut
     const breath = Math.sin(now * 1.7) * 0.012;
@@ -415,7 +436,7 @@ export function mountBall(layer: HTMLElement, canvas: HTMLCanvasElement) {
 
   let last = performance.now();
   function loop(ms: number) {
-    const dt = Math.min((ms - last) / 1000, 0.05);
+    const dt = clamp((ms - last) / 1000, 0, 0.05); // jamais négatif, même à la première image
     last = ms;
     // petits pas réguliers : le mouvement est le même sur tous les écrans
     const steps = Math.max(1, Math.ceil(dt / 0.012));
